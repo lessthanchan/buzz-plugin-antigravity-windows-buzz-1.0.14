@@ -11,7 +11,7 @@
 3. Run `agy` once and sign in with your Google account.
 4. In Buzz: Settings → Plugins → Manage plugins → Add. Paste
    `lessthanchan/buzz-plugin-antigravity-windows-buzz-1.0.14` into
-   "Git or GitHub repository", leave Branch and Folder empty, press Find.
+   "Git or GitHub repository", leave Branch empty, type `dist` in Folder, press Find.
 5. Create a new agent and choose the **Antigravity** type.
 
 ---

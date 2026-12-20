@@ -1,0 +1,47 @@
+{
+  "name": "buzz-plugin-antigravity",
+  "private": true,
+  "type": "module",
+  "description": "Buzz plugin: Antigravity agents on the owner's Google login (`agy acp --login`). Its own pinned build tools and libraries; buzz-app source from a pinned clone (scripts/link-toolchain).",
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=24"
+  },
+  "dependencies": {
+    "@base-ui/react": "1.9.0",
+    "@emoji-mart/data": "1.2.1",
+    "@noble/curves": "2.4.0",
+    "@tabler/icons-react": "3.55.0",
+    "blurhash": "2.0.5",
+    "consola": "3.4.2",
+    "mdast-util-from-markdown": "2.1.0",
+    "mdast-util-gfm-strikethrough": "2.0.1",
+    "mdast-util-to-markdown": "2.1.2",
+    "motion": "12.43.0",
+    "nostr-tools": "2.26.1",
+    "pele": "1.13.0",
+    "prosemirror-commands": "1.7.2",
+    "prosemirror-history": "1.5.3",
+    "prosemirror-model": "1.25.13",
+    "prosemirror-schema-list": "1.6.1",
+    "prosemirror-state": "1.4.4",
+    "prosemirror-view": "1.44.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-markdown": "10.1.0",
+    "remark-breaks": "4.0.0",
+    "remark-gfm": "4.0.1",
+    "virtua": "0.54.2",
+    "yaml": "2.9.1"
+  },
+  "devDependencies": {
+    "@deepseek-ai/cordis": "4.0.2",
+    "@tauri-apps/api": "2.12.4",
+    "@types/node": "24.13.6",
+    "@types/react": "19.2.18",
+    "@types/react-dom": "19.2.7",
+    "sonner": "2.0.8",
+    "typescript": "7.0.2",
+    "vite": "8.3.4"
+  }
+}

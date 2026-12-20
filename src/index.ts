@@ -1,0 +1,234 @@
+// Antigravity agents: an agent type whose agents are Antigravity on this computer, all
+// in one `agy acp` process. Each conversation an agent is in is one ACP
+// session in it; Antigravity answers with the in-process Buzz tools, served to it
+// over loopback HTTP MCP. Antigravity runs on the owner's Antigravity Google login (`agy acp --login`) account, so
+// no API key is involved. The turn logic is buzz-app's Goose runtime, run
+// wiring and synced settings, bundled unchanged; the build swaps Goose's
+// process adapter and sessions module for `./antigravity` and `./sessions`
+// (vite.config.ts, SWAPS). Adapted from the OpenCode Buzz plugin's index.ts
+// (Apache-2.0, see NOTICE), which follows buzz-app's bundled Goose plugin.
+import { showSettingsIcon } from "./settings-icon";
+import { repositoriesContext } from "@buzz/features/communities/repositories";
+import type { AgentType } from "@buzz/features/agents/service";
+import type { Host } from "@buzz/features/host/service";
+import type { PluginModule } from "@buzz/plugins/api";
+import { createActivity } from "./activity";
+import { RecordedHistory } from "./history";
+import { AntigravityIcon } from "./icon";
+import { ModelList } from "./models";
+import { createProvider } from "./provider";
+import { bindReact } from "./react-host";
+import { ActivityRecorder } from "./recorder";
+import { ActivitySessions, HarnessReader, SessionLog } from "./session-read";
+import { promptsAsAntigravity } from "./sessions";
+import { AntigravitySetup, readAntigravityModels } from "./setup";
+import { gooseRun } from "@buzz/bundled/goose/run";
+import {
+  type Config,
+  config,
+  DEFAULT_CONFIG,
+  GooseRuntime,
+} from "@buzz/bundled/goose/runtime";
+import { AntigravityProcess } from "./antigravity";
+import { compactMcpServe } from "./mcp-budget";
+import { createViews } from "./views";
+
+/** The type id saved agents match on: never change it. */
+export const TYPE_ID = "antigravity";
+/** The manifest id; used when the host names no plugin owner. */
+const PLUGIN_ID = "cy.antigravity";
+/** The runtime name a shared or exported agent records. */
+const SHARED_RUNTIME = "antigravity";
+const TITLE = "Antigravity";
+/** The agent storage key of an agent's activity record, before its agent key. */
+const ACTIVITY_PREFIX = "cy.antigravity.activity.v1:";
+/** The local storage key of the sessions each agent ran. Saved logs read this
+ * one, so sessions from before the record still show. */
+const HISTORY_KEY = "cy.antigravity.history.v1";
+/** Antigravity's `session/load` only replays, and its `session/list` names the
+ * workspace's sessions, so it can show those from before the log, as Goose does. */
+const DISCOVERS_SESSIONS = true;
+
+/** What survives a change of agent type: instructions and workspace. */
+const CARRIED: Pick<AgentType<Config>, "adopt" | "carry"> = {
+  adopt: (carry, saved) => ({
+    ...saved,
+    instructions: carry.instructions ?? saved.instructions,
+    workspace: carry.workspace ?? saved.workspace,
+  }),
+  carry: (saved) => {
+    const { instructions, workspace } = config(saved);
+    return {
+      ...(instructions.trim() && { instructions }),
+      ...(workspace !== DEFAULT_CONFIG.workspace && { workspace }),
+    };
+  },
+};
+
+/** The agent's session list, from what the runtime has open and has saved. */
+const sessionViews = (
+  runtime: GooseRuntime,
+): NonNullable<AgentType<Config>["sessions"]> => ({
+  list: (key) => {
+    const live = runtime.sessions(key);
+    const busy = new Map(live.map((view) => [view.key, view.busy]));
+    const used = new Map(
+      runtime.conversations(key).map(({ key, at }) => [key, at]),
+    );
+    // Open ones are listed even when saving them failed. A one-off turn
+    // joins no conversation. (As buzz-app's Goose plugin lists them.)
+    for (const { key, at } of live) if (at !== undefined) used.set(key, at);
+    return [...used]
+      .sort(([, a], [, b]) => b - a)
+      .map(([key, at]) => {
+        const [channelId = key, root] = key.split("/");
+        const working = busy.get(key);
+        return {
+          channelId,
+          ...(root && { root }),
+          at,
+          ...(working !== undefined && {
+            status: working ? "Working" : "Idle",
+          }),
+        };
+      });
+  },
+  subscribe: (listener) => runtime.subscribe(listener),
+});
+
+/** What the Activity tab reads sessions through. On the plain `spawn`, off the
+ * record: a replay is not a turn. */
+const activitySessions = (
+  history: RecordedHistory,
+  log: SessionLog,
+  spawner: ConstructorParameters<typeof HarnessReader>[0],
+) =>
+  new ActivitySessions(
+    history,
+    log,
+    new HarnessReader(spawner, (spawn, launch) =>
+      AntigravityProcess.start(spawn, launch),
+    ),
+    DISCOVERS_SESSIONS,
+  );
+
+/** Keeps the log of the sessions each agent of this type ran, with the workspace
+ * its session must be read in. Returns how to stop. */
+const logSessions = (
+  runtime: GooseRuntime,
+  log: SessionLog,
+  agents: Parameters<PluginModule["apply"]>[0]["agents"],
+  typeKey: string,
+) =>
+  runtime.subscribe(() => {
+    const snapshot = agents.snapshot();
+    if (snapshot.status === "loading") return;
+    for (const agent of snapshot.running)
+      if (agent.type === typeKey)
+        log.record(agent.key, runtime, config(agent.config).workspace);
+  });
+
+export const inject = ["react", "agents", "host"];
+export const apply: PluginModule["apply"] = (ctx) => {
+  const { agents, host } = ctx;
+  // Before any view renders: the bundled app components use Buzz's React.
+  bindReact(ctx.react);
+  ctx.effect(showSettingsIcon);
+  // Only the desktop app can start `agy acp`; no unusable type elsewhere.
+  // The Goose runtime needs all these: without one it stops each turn with its
+  // own "goose agents run only in the desktop app", wrong for a Antigravity owner.
+  if (!host.spawn || !host.serveMcp || !host.resolveDirectory || !host.readFile)
+    return;
+  const typeKey = `${ctx.pluginOwner?.id ?? PLUGIN_ID}/${TYPE_ID}`;
+  const recorder = new ActivityRecorder(agents.storage, ACTIVITY_PREFIX);
+  const history = new RecordedHistory(recorder);
+  // Only what the Goose runtime reads of a host. Every agent process it starts
+  // is recorded; the wire's held compaction frames are the harness's own.
+  const runtimeHost = {
+    serveMcp: compactMcpServe(host.serveMcp.bind(host)),
+    resolveDirectory: host.resolveDirectory.bind(host),
+    readFile: host.readFile.bind(host),
+  };
+  const runtime = new GooseRuntime(
+    {
+      ...runtimeHost,
+      spawn: recorder.tap(host.spawn.bind(host)),
+    } as Host,
+    agents.relay,
+    (key, signal) => agents.core(key, signal),
+    localStorage,
+    () => agents.tools(),
+    repositoriesContext,
+    promptsAsAntigravity(agents.storage),
+  );
+  const spawner = {
+    spawn: host.spawn.bind(host),
+    resolveDirectory: host.resolveDirectory.bind(host),
+  };
+  const models = new ModelList(() => readAntigravityModels(spawner));
+  const setup = new AntigravitySetup(spawner, models);
+  const { Create, CreateModel, SettingsTab } = createViews(models, setup);
+  const log = new SessionLog(localStorage, HISTORY_KEY);
+  const { ActivityTab } = createActivity({
+    runtime,
+    history,
+    recorder,
+    sessions: activitySessions(history, log, spawner),
+  });
+  const sync = () => {
+    const snapshot = agents.snapshot();
+    if (snapshot.status === "loading") return;
+    runtime.sync(snapshot.running.filter((agent) => agent.type === typeKey));
+  };
+  const unsubscribe = agents.subscribe(sync);
+  sync();
+  const stopLog = logSessions(runtime, log, agents, typeKey);
+  ctx.effect(() => () => {
+    unsubscribe();
+    stopLog();
+    runtime.dispose();
+    void recorder.flush();
+  });
+  agents.register<Config>({
+    id: TYPE_ID,
+    title: TITLE,
+    icon: AntigravityIcon,
+    description:
+      "Antigravity on this computer, on your Antigravity Google login (`agy acp --login`) account (no API key). Each thread it is mentioned in is one continuing session.",
+    defaults: () => ({ config: DEFAULT_CONFIG }),
+    importShared: (source) =>
+      source.runtime === SHARED_RUNTIME
+        ? { ...DEFAULT_CONFIG, model: source.model }
+        : undefined,
+    exportShared: (saved) => ({
+      runtime: SHARED_RUNTIME,
+      model: config(saved).model,
+    }),
+    Create,
+    CreateModel,
+    ...CARRIED,
+    summary: (agent) => config(agent.config).model || TITLE,
+    sessions: sessionViews(runtime),
+    tabs: [
+      {
+        id: "settings",
+        title: "Settings",
+        role: "settings",
+        splitSettings: true,
+        component: SettingsTab,
+      },
+      {
+        id: "activity",
+        title: "Activity",
+        role: "activity",
+        component: ActivityTab,
+      },
+    ],
+    provider: createProvider(setup),
+    // The local record of the agent's turns is the usage read: Antigravity reports
+    // token counts on its turns, and a subscription has no per-token cost.
+    usage: ({ key }, options) => history.usage(key, options),
+    models: (agent) => setup.picks(config(agent.config)),
+    ...gooseRun(runtime),
+  });
+};

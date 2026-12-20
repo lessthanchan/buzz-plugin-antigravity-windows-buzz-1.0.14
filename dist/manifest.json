@@ -1,0 +1,15 @@
+{
+  "id": "cy.antigravity",
+  "name": "Antigravity",
+  "apiVersion": 1,
+  "description": "Run local Antigravity (Gemini) agents in Buzz, on your own Google login — no API key.",
+  "discovery": {
+    "category": "agents",
+    "tags": ["code", "coding-agents"]
+  },
+  "host": {
+    "processes": [{ "id": "agy", "program": "agy", "args": ["acp"] }],
+    "mcp": true,
+    "files": true
+  }
+}
